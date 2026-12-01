@@ -1,0 +1,5 @@
+# Desktop / PC setup (testing without a Pi)
+ncnn>=1.0.20240410
+opencv-python-headless>=4.8
+numpy>=1.24
+aiohttp>=3.9

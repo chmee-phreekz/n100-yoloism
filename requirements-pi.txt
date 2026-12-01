@@ -1,0 +1,2 @@
+# On the Pi, opencv, numpy and aiohttp come from apt (see scripts/install_pi.sh).
+ncnn>=1.0.20240410
