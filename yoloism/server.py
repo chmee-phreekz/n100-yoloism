@@ -22,6 +22,7 @@ import threading
 import time
 from collections import deque
 
+import cv2
 from aiohttp import WSMsgType, web
 
 from . import protocol
@@ -98,7 +99,7 @@ class Pipeline(threading.Thread):
                 "latency_ms": round((time.time() - ts) * 1000.0, 1),
             }
             msg = protocol.frame(seq, ts, frame.shape[1], frame.shape[0], tracks, self.stats)
-            self.loop.call_soon_threadsafe(self.publish, json.dumps(msg, separators=(",", ":")))
+            self.loop.call_soon_threadsafe(self.publish, json.dumps(msg, separators=(",", ":")), frame)
 
     def close(self) -> None:
         self.stop_event.set()
@@ -108,28 +109,78 @@ class Pipeline(threading.Thread):
 
 def build_app(args) -> web.Application:
     app = web.Application()
-    clients: dict[web.WebSocketResponse, asyncio.BaseTransport | None] = {}
+    # ws -> {"transport": ..., "video": None | (width, quality)}
+    clients: dict[web.WebSocketResponse, dict] = {}
 
-    def publish(text: str) -> None:
-        for ws, transport in list(clients.items()):
+    def writable(ws: web.WebSocketResponse, state: dict) -> bool:
+        if ws.closed:
+            clients.pop(ws, None)
+            return False
+        # Drop frames for slow clients instead of queueing up latency.
+        transport = state["transport"]
+        return transport is None or transport.get_write_buffer_size() <= 256 * 1024
+
+    def encode_jpeg(frame, width: int, quality: int) -> bytes:
+        h, w = frame.shape[:2]
+        if width < w:
+            frame = cv2.resize(frame, (width, int(round(h * width / w))), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        return buf.tobytes() if ok else b""
+
+    async def send_with_video(text: str, frame, settings: tuple[int, int], targets: list) -> None:
+        # Encoding runs in a worker thread, so detection and the plain JSON clients never wait for it.
+        jpeg = await asyncio.get_running_loop().run_in_executor(None, encode_jpeg, frame, *settings)
+        for ws in targets:
             if ws.closed:
-                clients.pop(ws, None)
                 continue
-            # Drop frames for slow clients instead of queueing up latency.
-            if transport is not None and transport.get_write_buffer_size() > 256 * 1024:
+            try:
+                await ws.send_bytes(jpeg)  # the image always arrives right before its JSON frame
+                await ws.send_str(text)
+            except ConnectionResetError:
+                pass
+
+    encoding: set[tuple[int, int]] = set()
+
+    def publish(text: str, frame=None) -> None:
+        video_groups: dict[tuple[int, int], list] = {}
+        for ws, state in list(clients.items()):
+            if not writable(ws, state):
                 continue
-            asyncio.ensure_future(ws.send_str(text))
+            if state["video"] and frame is not None:
+                video_groups.setdefault(state["video"], []).append(ws)
+            else:
+                asyncio.ensure_future(ws.send_str(text))
+        for settings, targets in video_groups.items():
+            if settings in encoding:
+                # Previous image still encoding: skip this frame for video viewers to keep order.
+                continue
+            encoding.add(settings)
+            task = asyncio.ensure_future(send_with_video(text, frame, settings, targets))
+            task.add_done_callback(lambda _t, s=settings: encoding.discard(s))
 
     async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=10.0)
         await ws.prepare(request)
         await ws.send_str(json.dumps(app["pipeline"].hello()))
-        clients[ws] = request.transport
+        clients[ws] = {"transport": request.transport, "video": None}
         log.info("client connected: %s (%d total)", request.remote, len(clients))
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.ERROR:
                     break
+                if msg.type == WSMsgType.TEXT:
+                    try:
+                        cmd = json.loads(msg.data)
+                    except ValueError:
+                        continue
+                    if cmd.get("type") == "video" and ws in clients:
+                        if cmd.get("enabled"):
+                            width = max(160, min(int(cmd.get("width", 640)), 1920))
+                            quality = max(30, min(int(cmd.get("quality", 70)), 95))
+                            clients[ws]["video"] = (width, quality)
+                        else:
+                            clients[ws]["video"] = None
+                        log.info("client %s video: %s", request.remote, clients[ws]["video"])
         finally:
             clients.pop(ws, None)
             log.info("client left: %s (%d total)", request.remote, len(clients))

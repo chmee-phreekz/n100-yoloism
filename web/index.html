@@ -15,6 +15,7 @@
   header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px;
     border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 14px; margin: 0 8px 0 0; letter-spacing: .02em; }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; font: inherit; }
   input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line);
     border-radius: 4px; padding: 4px 8px; width: 260px; font: inherit; }
   button { background: #222734; color: var(--text); border: 1px solid var(--line); border-radius: 4px;
@@ -69,6 +70,9 @@
       <label><input type="checkbox" id="o-label" checked> Beschriftung</label>
       <label><input type="checkbox" id="o-trail"> Spur (Mittelpunkt)</label>
       <label><input type="checkbox" id="o-grid" checked> Raster</label>
+      <label><input type="checkbox" id="o-video"> Kamerabild</label>
+      <label>Auflösung <select id="o-vres"><option value="640">640</option><option value="960" selected>960</option><option value="1280">1280</option><option value="1920">1920</option></select></label>
+      <label>Helligkeit <input type="range" id="o-valpha" min="0.1" max="1" step="0.05" value="0.6"></label>
       <label>Punkt-Konfidenz ≥ <input type="range" id="o-kconf" min="0" max="1" step="0.05" value="0.5"> <span id="o-kconf-v">0.50</span></label>
     </div>
   </section>
@@ -116,6 +120,7 @@ const chart = $("chart"), cctx = chart.getContext("2d");
 let ws = null, wantConnected = false, paused = false, recording = null;
 let hello = { keypoints: [], skeleton: [] };
 let last = null, lastSeq = null, skipped = 0, selected = null;
+let videoFrame = null, pendingImage = null, chain = Promise.resolve();
 const trails = new Map();       // id -> [[cx, cy], ...]
 const history = [];             // {t, fps, lat}
 
@@ -134,14 +139,34 @@ function connect() {
   $("connect").textContent = "Trennen";
   setStatus("verbinde …");
   ws = new WebSocket(url);
-  ws.onopen = () => setStatus("verbunden", true);
+  ws.binaryType = "blob";
+  ws.onopen = () => { setStatus("verbunden", true); sendVideoSettings(); };
   ws.onclose = () => {
     setStatus(wantConnected ? "getrennt, neuer Versuch in 2 s" : "nicht verbunden");
     ws = null;
     if (wantConnected) setTimeout(() => { if (wantConnected && !ws) connect(); }, 2000);
   };
   ws.onerror = () => {};
-  ws.onmessage = (ev) => onMessage(ev.data);
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== "string") {
+      // JPEG of the next frame: start decoding now, the JSON that follows waits for it.
+      pendingImage = createImageBitmap(ev.data).catch(() => null);
+      return;
+    }
+    const img = pendingImage; pendingImage = null;
+    chain = chain.then(async () => {
+      if (img) { const bmp = await img; if (bmp) { if (videoFrame) videoFrame.close(); videoFrame = bmp; } }
+      onMessage(ev.data);
+    });
+  };
+}
+
+function sendVideoSettings() {
+  const on = $("o-video").checked;
+  if (!on && videoFrame) { videoFrame.close(); videoFrame = null; }
+  if (ws && ws.readyState === WebSocket.OPEN)
+    ws.send(JSON.stringify({ type: "video", enabled: on, width: Number($("o-vres").value), quality: 70 }));
+  if (last) render();
 }
 
 function disconnect() {
@@ -189,6 +214,11 @@ function render() {
   const W = view.width, H = view.height;
   ctx.clearRect(0, 0, W, H);
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  if (videoFrame && opt("o-video")) {
+    ctx.globalAlpha = parseFloat($("o-valpha").value);
+    ctx.drawImage(videoFrame, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
   if (opt("o-grid")) {
     ctx.strokeStyle = "#1a1e27"; ctx.lineWidth = 1;
     for (let i = 1; i < 16; i++) { ctx.beginPath(); ctx.moveTo(i * W / 16, 0); ctx.lineTo(i * W / 16, H); ctx.stroke(); }
@@ -311,6 +341,16 @@ $("record").onclick = () => {
   $("record").classList.remove("on");
   $("record").textContent = "Aufnahme";
 };
+$("o-video").onchange = sendVideoSettings;
+$("o-vres").onchange = sendVideoSettings;
+$("o-valpha").oninput = () => { if (last) render(); };
+try {
+  $("o-video").checked = localStorage.getItem("yoloism.video") === "1";
+  $("o-vres").value = localStorage.getItem("yoloism.vres") || "960";
+} catch {}
+for (const id of ["o-video", "o-vres"]) $(id).addEventListener("change", () => {
+  try { localStorage.setItem("yoloism.video", $("o-video").checked ? "1" : "0"); localStorage.setItem("yoloism.vres", $("o-vres").value); } catch {}
+});
 $("o-kconf").oninput = () => { $("o-kconf-v").textContent = Number($("o-kconf").value).toFixed(2); if (last) render(); };
 for (const id of ["o-box", "o-skel", "o-kpt", "o-label", "o-trail", "o-grid"]) $(id).onchange = () => last ? render() : render();
 $("objs").onclick = (e) => {

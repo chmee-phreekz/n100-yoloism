@@ -86,6 +86,7 @@ Im Browser eines beliebigen Rechners im Netz `http://<pi>:8765/` öffnen. Die Se
 - **Virtuelle 16:9-Fläche** mit Boxen, Tracking-ID, Skelett, Gelenkpunkten (Deckkraft = Konfidenz) und optionaler Spur des Mittelpunkts.
 - **Leistung:** Erkennungs-fps, Kamera-fps, Inferenzzeit, Latenz, übersprungene Kamerabilder und eine Kurve über die letzten 60 Sekunden.
 - **Objekttabelle**, und ein Klick auf eine Zeile oder Box zeigt alle 17 Gelenkpunkte mit Konfidenz.
+- **Kamerabild** legt das Webcam-Bild unter Boxen und Skelett, mit wählbarer Auflösung (640 bis 1920 px Breite) und Helligkeit. Es ist genau das Bild, auf dem die Erkennung lief, also exakt synchron zu den Boxen. Der Server kodiert das JPEG nur, solange mindestens ein Browser es eingeschaltet hat, und zwar in einem eigenen Thread, damit die Erkennung nicht wartet. Andere Websocket-Empfänger (vMix usw.) bekommen weiterhin nur JSON.
 - **Pause** friert die Anzeige ein. **Aufnahme** sammelt alle Nachrichten und lädt sie beim zweiten Klick als `.jsonl` herunter, zum späteren Auswerten.
 
 Die Seite braucht kein Internet, alles ist in `web/index.html` enthalten.
@@ -127,6 +128,8 @@ Danach kommt pro erkanntem Bild ein `frame`:
 | `cls` | Klassenname, z. B. `person` oder `cell phone` |
 | `kpts` | nur bei `task: pose`: 17 Gelenkpunkte `[x, y, Sichtbarkeit]` in der Reihenfolge von `keypoints` |
 | `stats.latency_ms` | Zeit von der Aufnahme bis zum Senden |
+
+Optional kann ein Client das Kamerabild anfordern: `{"type": "video", "enabled": true, "width": 960, "quality": 70}` senden. Dann kommt vor jedem `frame` eine Binärnachricht mit dem JPEG genau dieses Bildes. Mit `"enabled": false` wird es wieder abgeschaltet.
 
 Ist kein Mensch im Bild, kommt trotzdem ein `frame` mit leerem `objects`, damit Empfänger wissen, dass der Strom läuft.
 
