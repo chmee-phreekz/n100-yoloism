@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yoloism Analyse</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --muted: #8a92a6;
+    --accent: #4fd1c5; --warn: #f6ad55; --bad: #fc8181; --good: #68d391;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 14px; margin: 0 8px 0 0; letter-spacing: .02em; }
+  input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 8px; width: 260px; font: inherit; }
+  button { background: #222734; color: var(--text); border: 1px solid var(--line); border-radius: 4px;
+    padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.on { background: var(--accent); color: #0b0d10; border-color: var(--accent); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); display: inline-block; }
+  .dot.ok { background: var(--good); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; padding: 12px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;
+    border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .opts { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; color: var(--muted); align-items: center; }
+  .opts label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+  aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat .v { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat .k { color: var(--muted); font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  tr.sel td { color: var(--accent); }
+  tbody tr { cursor: pointer; }
+  .chart { width: 100%; height: 90px; display: block; }
+  .legend { display: flex; gap: 12px; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 4px; }
+  pre { margin: 0; max-height: 180px; overflow: auto; font-size: 11px; color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>yoloism</h1>
+  <span class="dot" id="dot"></span>
+  <input type="text" id="url" spellcheck="false" aria-label="Websocket-Adresse">
+  <button id="connect">Verbinden</button>
+  <button id="pause">Pause</button>
+  <button id="record">Aufnahme</button>
+  <span class="muted" id="status">nicht verbunden</span>
+</header>
+<main>
+  <section>
+    <div class="stage" id="stage"><canvas id="view" width="1920" height="1080"></canvas></div>
+    <div class="opts">
+      <label><input type="checkbox" id="o-box" checked> Boxen</label>
+      <label><input type="checkbox" id="o-skel" checked> Skelett</label>
+      <label><input type="checkbox" id="o-kpt" checked> Gelenkpunkte</label>
+      <label><input type="checkbox" id="o-label" checked> Beschriftung</label>
+      <label><input type="checkbox" id="o-trail"> Spur (Mittelpunkt)</label>
+      <label><input type="checkbox" id="o-grid" checked> Raster</label>
+      <label>Punkt-Konfidenz ≥ <input type="range" id="o-kconf" min="0" max="1" step="0.05" value="0.5"> <span id="o-kconf-v">0.50</span></label>
+    </div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>Leistung</h2>
+      <div class="stats">
+        <div class="stat"><div class="v" id="s-det">–</div><div class="k">Erkennung fps</div></div>
+        <div class="stat"><div class="v" id="s-cam">–</div><div class="k">Kamera fps</div></div>
+        <div class="stat"><div class="v" id="s-inf">–</div><div class="k">Inferenz ms</div></div>
+        <div class="stat"><div class="v" id="s-lat">–</div><div class="k">Latenz ms</div></div>
+        <div class="stat"><div class="v" id="s-net">–</div><div class="k">Netz ms*</div></div>
+        <div class="stat"><div class="v" id="s-skip">–</div><div class="k">übersprungen</div></div>
+      </div>
+      <canvas class="chart" id="chart" width="640" height="180"></canvas>
+      <div class="legend"><span><i style="background:var(--accent)"></i>fps</span><span><i style="background:var(--warn)"></i>Latenz ms</span><span class="muted">letzte 60 s</span></div>
+      <div class="muted" style="font-size:11px;margin-top:4px">* Empfangszeit minus Aufnahmezeit, stimmt nur bei synchronen Uhren (NTP).</div>
+    </div>
+    <div class="card">
+      <h2>Objekte <span id="count" class="muted"></span></h2>
+      <table>
+        <thead><tr><th>id</th><th>Klasse</th><th>conf</th><th>cx</th><th>cy</th><th>w</th><th>h</th></tr></thead>
+        <tbody id="objs"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Gelenkpunkte <span id="kp-id" class="muted">(Zeile oder Box anklicken)</span></h2>
+      <table>
+        <thead><tr><th>Punkt</th><th>x</th><th>y</th><th>conf</th></tr></thead>
+        <tbody id="kpts"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Letzte Nachricht</h2>
+      <pre id="raw"></pre>
+    </div>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const view = $("view"), ctx = view.getContext("2d");
+const chart = $("chart"), cctx = chart.getContext("2d");
+
+let ws = null, wantConnected = false, paused = false, recording = null;
+let hello = { keypoints: [], skeleton: [] };
+let last = null, lastSeq = null, skipped = 0, selected = null;
+const trails = new Map();       // id -> [[cx, cy], ...]
+const history = [];             // {t, fps, lat}
+
+const defaultUrl = (location.protocol === "https:" ? "wss://" : "ws://") + (location.host || "raspberrypi.local:8765") + "/ws";
+try { $("url").value = localStorage.getItem("yoloism.url") || defaultUrl; } catch { $("url").value = defaultUrl; }
+
+const COLORS = ["#4fd1c5", "#f6ad55", "#b794f4", "#68d391", "#fc8181", "#63b3ed", "#f687b3", "#faf089"];
+const colorFor = (id) => COLORS[(id - 1) % COLORS.length];
+
+function setStatus(text, ok) { $("status").textContent = text; $("dot").classList.toggle("ok", !!ok); }
+
+function connect() {
+  const url = $("url").value.trim();
+  try { localStorage.setItem("yoloism.url", url); } catch {}
+  wantConnected = true;
+  $("connect").textContent = "Trennen";
+  setStatus("verbinde …");
+  ws = new WebSocket(url);
+  ws.onopen = () => setStatus("verbunden", true);
+  ws.onclose = () => {
+    setStatus(wantConnected ? "getrennt, neuer Versuch in 2 s" : "nicht verbunden");
+    ws = null;
+    if (wantConnected) setTimeout(() => { if (wantConnected && !ws) connect(); }, 2000);
+  };
+  ws.onerror = () => {};
+  ws.onmessage = (ev) => onMessage(ev.data);
+}
+
+function disconnect() {
+  wantConnected = false;
+  $("connect").textContent = "Verbinden";
+  if (ws) ws.close();
+}
+
+function onMessage(text) {
+  const msg = JSON.parse(text);
+  if (recording) recording.push(text);
+  if (msg.type === "hello") {
+    hello = msg;
+    lastSeq = null; skipped = 0;
+    setStatus(`verbunden · ${msg.model} · Kamera ${msg.source.w}×${msg.source.h}`, true);
+    return;
+  }
+  if (msg.type !== "frame") return;
+  const recvTs = Date.now() / 1000;
+  if (lastSeq !== null && msg.seq > lastSeq + 1) skipped += msg.seq - lastSeq - 1;
+  lastSeq = msg.seq;
+  msg._net = (recvTs - msg.ts) * 1000;
+
+  history.push({ t: recvTs, fps: msg.stats.det_fps, lat: msg.stats.latency_ms });
+  while (history.length && recvTs - history[0].t > 60) history.shift();
+
+  for (const o of msg.objects) {
+    const tr = trails.get(o.id) || [];
+    tr.push([o.cx, o.cy]);
+    if (tr.length > 60) tr.shift();
+    trails.set(o.id, tr);
+  }
+  const alive = new Set(msg.objects.map((o) => o.id));
+  for (const id of trails.keys()) if (!alive.has(id)) trails.delete(id);
+
+  if (paused) return;
+  last = msg;
+  if (recording) $("record").textContent = `Aufnahme (${recording.length})`;
+  render();
+}
+
+function opt(id) { return $(id).checked; }
+
+function render() {
+  const W = view.width, H = view.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  if (opt("o-grid")) {
+    ctx.strokeStyle = "#1a1e27"; ctx.lineWidth = 1;
+    for (let i = 1; i < 16; i++) { ctx.beginPath(); ctx.moveTo(i * W / 16, 0); ctx.lineTo(i * W / 16, H); ctx.stroke(); }
+    for (let i = 1; i < 9; i++) { ctx.beginPath(); ctx.moveTo(0, i * H / 9); ctx.lineTo(W, i * H / 9); ctx.stroke(); }
+    ctx.strokeStyle = "#2a3040";
+    ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  }
+  if (!last) return;
+  const kconf = parseFloat($("o-kconf").value);
+
+  for (const o of last.objects) {
+    const c = colorFor(o.id);
+    const x = (o.cx - o.w / 2) * W, y = (o.cy - o.h / 2) * H, w = o.w * W, h = o.h * H;
+    const sel = selected === o.id;
+
+    if (opt("o-trail")) {
+      const tr = trails.get(o.id) || [];
+      ctx.strokeStyle = c; ctx.globalAlpha = 0.5; ctx.lineWidth = 3;
+      ctx.beginPath();
+      tr.forEach(([tx, ty], i) => i ? ctx.lineTo(tx * W, ty * H) : ctx.moveTo(tx * W, ty * H));
+      ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    if (opt("o-box")) {
+      ctx.strokeStyle = c; ctx.lineWidth = sel ? 6 : 3;
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = c;
+      ctx.beginPath(); ctx.arc(o.cx * W, o.cy * H, 7, 0, Math.PI * 2); ctx.fill();
+    }
+    if (o.kpts && opt("o-skel")) {
+      ctx.strokeStyle = c; ctx.lineWidth = 4;
+      for (const [a, b] of hello.skeleton) {
+        const pa = o.kpts[a], pb = o.kpts[b];
+        if (!pa || !pb || pa[2] < kconf || pb[2] < kconf) continue;
+        ctx.beginPath(); ctx.moveTo(pa[0] * W, pa[1] * H); ctx.lineTo(pb[0] * W, pb[1] * H); ctx.stroke();
+      }
+    }
+    if (o.kpts && opt("o-kpt")) {
+      for (const [kx, ky, kc] of o.kpts) {
+        if (kc < kconf) continue;
+        ctx.fillStyle = "#fff"; ctx.globalAlpha = 0.4 + 0.6 * kc;
+        ctx.beginPath(); ctx.arc(kx * W, ky * H, 7, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (opt("o-label")) {
+      const label = `#${o.id} ${o.cls} ${(o.conf * 100).toFixed(0)}%`;
+      ctx.font = "600 28px system-ui, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const ly = y > 40 ? y - 38 : y + 4;
+      ctx.fillStyle = c; ctx.fillRect(x, ly, tw + 16, 34);
+      ctx.fillStyle = "#0b0d10"; ctx.fillText(label, x + 8, ly + 26);
+    }
+  }
+  renderPanel();
+  renderChart();
+}
+
+const fmt = (v, d = 3) => (v === undefined || v === null) ? "–" : Number(v).toFixed(d);
+
+function renderPanel() {
+  const s = last.stats;
+  $("s-det").textContent = fmt(s.det_fps, 1);
+  $("s-cam").textContent = fmt(s.cam_fps, 0);
+  $("s-inf").textContent = fmt(s.infer_ms, 0);
+  $("s-lat").textContent = fmt(s.latency_ms, 0);
+  $("s-net").textContent = fmt(last._net, 0);
+  $("s-skip").textContent = skipped;
+  $("count").textContent = `(${last.objects.length})`;
+
+  $("objs").innerHTML = last.objects.map((o) =>
+    `<tr data-id="${o.id}" class="${selected === o.id ? "sel" : ""}"><td style="color:${colorFor(o.id)}">#${o.id}</td><td>${o.cls}</td>` +
+    `<td>${fmt(o.conf, 2)}</td><td>${fmt(o.cx)}</td><td>${fmt(o.cy)}</td><td>${fmt(o.w)}</td><td>${fmt(o.h)}</td></tr>`).join("");
+
+  const o = last.objects.find((x) => x.id === selected);
+  $("kp-id").textContent = o ? `#${o.id}` : "(Zeile oder Box anklicken)";
+  $("kpts").innerHTML = o && o.kpts ? o.kpts.map((k, i) =>
+    `<tr><td>${hello.keypoints[i] || i}</td><td>${fmt(k[0])}</td><td>${fmt(k[1])}</td>` +
+    `<td style="color:${k[2] >= 0.5 ? "var(--good)" : "var(--muted)"}">${fmt(k[2], 2)}</td></tr>`).join("") : "";
+
+  const copy = { ...last }; delete copy._net;
+  $("raw").textContent = JSON.stringify(copy);
+}
+
+function renderChart() {
+  const W = chart.width, H = chart.height;
+  cctx.clearRect(0, 0, W, H);
+  if (history.length < 2) return;
+  const t1 = history[history.length - 1].t, t0 = t1 - 60;
+  const maxFps = Math.max(5, ...history.map((h) => h.fps)) * 1.15;
+  const maxLat = Math.max(100, ...history.map((h) => h.lat)) * 1.15;
+  const line = (key, max, color) => {
+    cctx.strokeStyle = color; cctx.lineWidth = 2; cctx.beginPath();
+    history.forEach((h, i) => {
+      const x = (h.t - t0) / 60 * W, y = H - h[key] / max * (H - 8) - 4;
+      i ? cctx.lineTo(x, y) : cctx.moveTo(x, y);
+    });
+    cctx.stroke();
+  };
+  line("fps", maxFps, "#4fd1c5");
+  line("lat", maxLat, "#f6ad55");
+  cctx.fillStyle = "#8a92a6"; cctx.font = "20px system-ui, sans-serif";
+  cctx.fillText(`max ${maxFps.toFixed(1)} fps / ${maxLat.toFixed(0)} ms`, 6, 22);
+}
+
+$("connect").onclick = () => (wantConnected ? disconnect() : connect());
+$("pause").onclick = () => { paused = !paused; $("pause").classList.toggle("on", paused); };
+$("record").onclick = () => {
+  if (!recording) {
+    recording = [];
+    $("record").classList.add("on");
+    return;
+  }
+  const blob = new Blob([recording.join("\n") + "\n"], { type: "application/x-ndjson" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `yoloism-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  recording = null;
+  $("record").classList.remove("on");
+  $("record").textContent = "Aufnahme";
+};
+$("o-kconf").oninput = () => { $("o-kconf-v").textContent = Number($("o-kconf").value).toFixed(2); if (last) render(); };
+for (const id of ["o-box", "o-skel", "o-kpt", "o-label", "o-trail", "o-grid"]) $(id).onchange = () => last ? render() : render();
+$("objs").onclick = (e) => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  const id = Number(tr.dataset.id);
+  selected = selected === id ? null : id;
+  if (last) render();
+};
+view.onclick = (e) => {
+  if (!last) return;
+  const r = view.getBoundingClientRect();
+  const px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+  const hit = last.objects.filter((o) => Math.abs(px - o.cx) <= o.w / 2 && Math.abs(py - o.cy) <= o.h / 2)
+    .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  selected = hit ? (selected === hit.id ? null : hit.id) : null;
+  render();
+};
+
+render();
+connect();
+</script>
+</body>
+</html>

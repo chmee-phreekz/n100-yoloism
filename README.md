@@ -2,7 +2,7 @@
 
 Personen- und Posen-Erkennung auf einem Raspberry Pi 3B mit USB-Webcam. Die Ergebnisse gehen per Websocket an andere Rechner (z. B. vMix-PCs).
 
-**Stand:** Schritt 1 (Erkennung und Websocket). Danach folgen die Analyse-Webseite, das Mikrofon-Modell und die Glow-Ausgabe über HDMI.
+**Stand:** Schritt 1 (Erkennung und Websocket) und Schritt 2 (Analyse-Webseite). Danach folgen das Mikrofon-Modell und die Glow-Ausgabe über HDMI.
 
 ## Wie es funktioniert
 
@@ -50,11 +50,22 @@ Wichtig: Die letzte Zeile zeigt `throttled`. Alles außer `0x0` heißt Unterspan
 |---|---|
 | `ws://<pi>:8765/ws` | Erkennungsstrom (JSON) |
 | `http://<pi>:8765/stats` | aktuelle Werte (fps, Latenz) |
-| `http://<pi>:8765/` | Analyse-Webseite (folgt in Schritt 2) |
+| `http://<pi>:8765/` | Analyse-Webseite |
 
 Wichtige Optionen: `--width/--height/--fps` für das Kameraformat (Standard 1280x720 bei 30 fps; FullHD bringt der Erkennung nichts und kostet Dekodierzeit), `--conf` für die Mindest-Konfidenz, `--threads` und `--port`. Alle Optionen zeigt `--help`.
 
 Zum Testen ohne Kamera geht auch eine Videodatei oder ein Bild: `--source test.mp4`.
+
+## Analyse-Webseite
+
+Im Browser eines beliebigen Rechners im Netz `http://<pi>:8765/` öffnen. Die Seite verbindet sich automatisch mit dem Pi, die Adresse lässt sich oben ändern (z. B. für einen anderen Pi).
+
+- **Virtuelle 16:9-Fläche** mit Boxen, Tracking-ID, Skelett, Gelenkpunkten (Deckkraft = Konfidenz) und optionaler Spur des Mittelpunkts.
+- **Leistung:** Erkennungs-fps, Kamera-fps, Inferenzzeit, Latenz, übersprungene Kamerabilder und eine Kurve über die letzten 60 Sekunden.
+- **Objekttabelle**, und ein Klick auf eine Zeile oder Box zeigt alle 17 Gelenkpunkte mit Konfidenz.
+- **Pause** friert die Anzeige ein. **Aufnahme** sammelt alle Nachrichten und lädt sie beim zweiten Klick als `.jsonl` herunter, zum späteren Auswerten.
+
+Die Seite braucht kein Internet, alles ist in `web/index.html` enthalten.
 
 ## Websocket-Format
 
