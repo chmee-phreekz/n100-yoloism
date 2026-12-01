@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from yoloism.camera import FrameSource, parse_source  # noqa: E402
-from yoloism.pose import PoseDetector, model_backend  # noqa: E402
+from yoloism.pose import Detector, model_backend  # noqa: E402
 
 
 def cpu_temp() -> str:
@@ -45,7 +45,7 @@ def throttled() -> str:
 
 
 def bench(model: str, source: FrameSource, threads: int, seconds: float, conf: float, device: str) -> dict:
-    det = PoseDetector(model, threads=threads, conf=conf, device=device)
+    det = Detector(model, threads=threads, conf=conf, device=device)
     # Warm-up: the first runs are slower (memory allocation, caches).
     item = source.read(timeout=5.0)
     if item is None:
@@ -64,8 +64,10 @@ def bench(model: str, source: FrameSource, threads: int, seconds: float, conf: f
         infer.append(det.last_infer_ms)
         n += 1
         if res:
-            hits += 1
-            confs.append(max(r.conf for r in res))
+            people = [r.conf for r in res if r.cls == "person"]
+            if people:
+                hits += 1
+                confs.append(max(people))
     elapsed = time.monotonic() - t0
     return {
         "model": det.name,

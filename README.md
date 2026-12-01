@@ -1,6 +1,6 @@
 # n100-yoloism
 
-Personen- und Posen-Erkennung mit USB-Webcam auf einem **Intel N100 mit Ubuntu**. Die Ergebnisse gehen per Websocket an andere Rechner (z. B. vMix-PCs). Ein Raspberry Pi (3B/3B+, 64-bit) wird weiterhin unterstützt.
+Personen-, Posen- und Objekterkennung mit USB-Webcam auf einem **Intel N100 mit Ubuntu**. Die Ergebnisse gehen per Websocket an andere Rechner (z. B. vMix-PCs). Ein Raspberry Pi (3B/3B+, 64-bit) wird weiterhin unterstützt.
 
 **Stand:** Schritt 1 (Erkennung und Websocket) und Schritt 2 (Analyse-Webseite). Danach folgen das Mikrofon-Modell und die Glow-Ausgabe über HDMI.
 
@@ -64,6 +64,17 @@ Auf dem Pi zeigt die letzte Zeile zusätzlich `throttled`. Alles außer `0x0` he
 | `http://<pi>:8765/stats` | aktuelle Werte (fps, Latenz) |
 | `http://<pi>:8765/` | Analyse-Webseite |
 
+### Objekterkennung statt Pose
+
+```bash
+.venv/bin/python -m yoloism --source 0 --task detect
+.venv/bin/python -m yoloism --source 0 --task detect --classes "person,cell phone,bottle"
+```
+
+`--task detect` nutzt YOLO11n mit den 80 COCO-Klassen (Person, Handy, Flasche, Stuhl, Laptop usw.). Dann werden keine Gelenkpunkte gesendet, aber jedes Objekt hat seine Klasse in `cls`. Mit `--classes` sendest du nur die genannten Klassen. Die gültigen Namen stehen im `hello` unter `classes` oder in `models/openvino/yolo11n_640x384/metadata.yaml`. Ein Mikrofon ist in COCO nicht enthalten, dafür kommt später das eigene Modell.
+
+Modelle stehen in denselben Größen bereit wie bei der Pose: `models/openvino/yolo11n_*` und `models/ncnn/yolo11n_*`.
+
 Wichtige Optionen: `--device` (GPU, CPU, AUTO), `--width/--height/--fps` für das Kameraformat (Standard 1280x720 bei 30 fps; FullHD bringt der Erkennung nichts und kostet Dekodierzeit), `--conf` für die Mindest-Konfidenz, `--threads` und `--port`. Alle Optionen zeigt `--help`.
 
 Zum Testen ohne Kamera geht auch eine Videodatei oder ein Bild: `--source test.mp4`.
@@ -87,6 +98,7 @@ Nach dem Verbinden kommt einmal `hello`:
 
 ```json
 {"type": "hello", "version": 1, "model": "yolo11n-pose_640x384 (openvino/GPU)",
+ "task": "pose", "classes": ["person"],
  "source": {"w": 1280, "h": 720},
  "keypoints": ["nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder",
                "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip",
@@ -112,7 +124,8 @@ Danach kommt pro erkanntem Bild ein `frame`:
 | `ts` | Unix-Zeit der Bildaufnahme in Sekunden |
 | `id` | Tracking-ID, bleibt für dieselbe Person gleich |
 | `cx, cy, w, h` | Mittelpunkt, Breite und Höhe der Box |
-| `kpts` | 17 Gelenkpunkte `[x, y, Sichtbarkeit]` in der Reihenfolge von `keypoints` |
+| `cls` | Klassenname, z. B. `person` oder `cell phone` |
+| `kpts` | nur bei `task: pose`: 17 Gelenkpunkte `[x, y, Sichtbarkeit]` in der Reihenfolge von `keypoints` |
 | `stats.latency_ms` | Zeit von der Aufnahme bis zum Senden |
 
 Ist kein Mensch im Bild, kommt trotzdem ein `frame` mit leerem `objects`, damit Empfänger wissen, dass der Strom läuft.

@@ -8,15 +8,19 @@ from .tracker import Track
 PROTOCOL_VERSION = 1
 
 
-def hello(model: str, src_w: int, src_h: int) -> dict:
-    return {
+def hello(model: str, src_w: int, src_h: int, task: str = "pose", classes: list[str] | None = None) -> dict:
+    msg = {
         "type": "hello",
         "version": PROTOCOL_VERSION,
         "model": model,
+        "task": task,
+        "classes": classes or ["person"],
         "source": {"w": src_w, "h": src_h},
-        "keypoints": KEYPOINT_NAMES,
-        "skeleton": SKELETON,
     }
+    if task == "pose":
+        msg["keypoints"] = KEYPOINT_NAMES
+        msg["skeleton"] = SKELETON
+    return msg
 
 
 def frame(seq: int, ts: float, src_w: int, src_h: int, tracks: list[Track], stats: dict) -> dict:

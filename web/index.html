@@ -154,9 +154,9 @@ function onMessage(text) {
   const msg = JSON.parse(text);
   if (recording) recording.push(text);
   if (msg.type === "hello") {
-    hello = msg;
+    hello = { keypoints: [], skeleton: [], ...msg };
     lastSeq = null; skipped = 0;
-    setStatus(`verbunden · ${msg.model} · Kamera ${msg.source.w}×${msg.source.h}`, true);
+    setStatus(`verbunden · ${msg.task === "detect" ? "Objekte" : "Pose"} · ${msg.model} · Kamera ${msg.source.w}×${msg.source.h}`, true);
     return;
   }
   if (msg.type !== "frame") return;

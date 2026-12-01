@@ -96,7 +96,8 @@ class Tracker:
 
     def update(self, dets: list[Detection], t: float) -> list[Track]:
         pairs = sorted(
-            ((iou(tr.box, d.box), ti, di) for ti, tr in enumerate(self.tracks) for di, d in enumerate(dets)),
+            ((iou(tr.box, d.box), ti, di) for ti, tr in enumerate(self.tracks) for di, d in enumerate(dets)
+             if tr.det.cls == d.cls),
             reverse=True)
         used_t, used_d = set(), set()
         for score, ti, di in pairs:

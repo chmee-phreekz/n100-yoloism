@@ -1,4 +1,4 @@
-"""YOLO11 pose detection with NCNN (Raspberry Pi, ARM) or OpenVINO (Intel CPU/iGPU).
+"""YOLO11 object detection and pose estimation with NCNN (Raspberry Pi, ARM) or OpenVINO (Intel CPU/iGPU).
 
 The models in ``models/`` were exported with a 16:9-ish input (e.g. 320x192)
 so no compute is wasted on letterbox bars for a widescreen webcam.
@@ -55,16 +55,17 @@ def model_input_size(model_dir: str) -> tuple[int, int]:
     return int(w), int(h)
 
 
-def default_model(root: str) -> str:
+def default_model(root: str, task: str = "pose") -> str:
     """OpenVINO 640x384 on Intel machines, NCNN 320x192 everywhere else (e.g. Raspberry Pi)."""
     import platform
+    name = "yolo11n-pose" if task == "pose" else "yolo11n"
     if platform.machine().lower() in ("x86_64", "amd64"):
         try:
             import openvino  # noqa: F401
-            return os.path.join(root, "models", "openvino", "yolo11n-pose_640x384")
+            return os.path.join(root, "models", "openvino", f"{name}_640x384")
         except ImportError:
             pass
-    return os.path.join(root, "models", "ncnn", "yolo11n-pose_320x192")
+    return os.path.join(root, "models", "ncnn", f"{name}_320x192")
 
 
 def model_backend(model_dir: str) -> str:
@@ -159,12 +160,47 @@ class OpenVinoBackend:
         return self.request.get_output_tensor(0).data[0].copy(), scale, pad_x, pad_y, ms
 
 
-class PoseDetector:
+def read_metadata(model_dir: str) -> dict:
+    """Minimal reader for the Ultralytics metadata.yaml (task, class names, keypoint shape)."""
+    meta = {"task": "pose", "names": {0: "person"}}
+    path = os.path.join(model_dir, "metadata.yaml")
+    if not os.path.exists(path):
+        return meta
+    names, section = {}, None
+    with open(path) as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if not line.startswith(" "):
+                section = line.split(":", 1)[0]
+                if section == "task":
+                    meta["task"] = line.split(":", 1)[1].strip()
+            elif section == "names" and ":" in line:
+                k, v = line.strip().split(":", 1)
+                names[int(k)] = v.strip().strip("'\"")
+    if names:
+        meta["names"] = names
+    return meta
+
+
+class Detector:
+    """YOLO11 detection (80 COCO classes) or pose (person + 17 keypoints), chosen by the model."""
+
     def __init__(self, model_dir: str, threads: int = 4, conf: float = 0.4, iou: float = 0.5,
-                 device: str = "CPU"):
+                 device: str = "CPU", classes: list[str] | None = None):
         self.input_w, self.input_h = model_input_size(model_dir)
+        meta = read_metadata(model_dir)
+        self.task = meta["task"]
+        if self.task not in ("pose", "detect"):
+            raise RuntimeError(f"unsupported task {self.task!r} in {model_dir}")
+        self.names = [meta["names"][i] for i in sorted(meta["names"])]
         self.conf_thres = conf
         self.iou_thres = iou
+        self.class_filter: set[int] | None = None
+        if classes:
+            unknown = [c for c in classes if c not in self.names]
+            if unknown:
+                raise ValueError(f"unknown classes {unknown}; available: {', '.join(self.names)}")
+            self.class_filter = {self.names.index(c) for c in classes}
         self.backend_name = model_backend(model_dir)
         if self.backend_name == "ncnn":
             self.backend = NcnnBackend(model_dir, self.input_w, self.input_h, threads)
@@ -175,18 +211,27 @@ class PoseDetector:
 
     def detect(self, bgr: np.ndarray) -> list[Detection]:
         out, scale, pad_x, pad_y, self.last_infer_ms = self.backend.infer(bgr)
-        pred = out.T  # (N, 56): cx, cy, w, h, conf, 17 * (x, y, v)
+        pred = out.T  # pose: (N, 56) = box, conf, 17*(x, y, v); detect: (N, 4 + classes)
 
-        scores = pred[:, 4]
+        if self.task == "pose":
+            scores = pred[:, 4]
+            cls_ids = np.zeros(len(pred), np.int32)
+        else:
+            cls_scores = pred[:, 4:4 + len(self.names)]
+            cls_ids = cls_scores.argmax(axis=1)
+            scores = cls_scores[np.arange(len(pred)), cls_ids]
         keep = scores > self.conf_thres
+        if self.class_filter is not None:
+            keep &= np.isin(cls_ids, list(self.class_filter))
         if not np.any(keep):
             return []
-        pred = pred[keep]
-        scores = scores[keep]
+        pred, scores, cls_ids = pred[keep], scores[keep], cls_ids[keep]
 
         cx, cy, bw, bh = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
         boxes_xywh = np.stack([cx - bw / 2, cy - bh / 2, bw, bh], axis=1)
-        idx = cv2.dnn.NMSBoxes(boxes_xywh.tolist(), scores.tolist(), self.conf_thres, self.iou_thres)
+        # NMS per class, so a person does not suppress the microphone in their hand.
+        idx = cv2.dnn.NMSBoxesBatched(boxes_xywh.tolist(), scores.tolist(), cls_ids.tolist(),
+                                      self.conf_thres, self.iou_thres)
         if len(idx) == 0:
             return []
         idx = np.array(idx).reshape(-1)
@@ -198,8 +243,14 @@ class PoseDetector:
             box = np.array([x1, y1, x1 + w_, y1 + h_], np.float32)
             box[[0, 2]] = np.clip((box[[0, 2]] - pad_x) / scale, 0, src_w)
             box[[1, 3]] = np.clip((box[[1, 3]] - pad_y) / scale, 0, src_h)
-            k = pred[i, 5:].reshape(17, 3).copy()
-            k[:, 0] = (k[:, 0] - pad_x) / scale
-            k[:, 1] = (k[:, 1] - pad_y) / scale
-            results.append(Detection("person", float(scores[i]), box, k))
+            det = Detection(self.names[cls_ids[i]], float(scores[i]), box)
+            if self.task == "pose":
+                k = pred[i, 5:].reshape(17, 3).copy()
+                k[:, 0] = (k[:, 0] - pad_x) / scale
+                k[:, 1] = (k[:, 1] - pad_y) / scale
+                det.kpts = k
+            results.append(det)
         return results
+
+
+PoseDetector = Detector  # backwards compatible name
