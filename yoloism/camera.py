@@ -2,7 +2,7 @@
 
 A background thread keeps calling ``grab()`` so the V4L2 queue never fills
 up with stale frames. Decoding (``retrieve()``) only happens when the
-detector actually asks for a frame. On a Pi 3B this matters: decoding every
+detector actually asks for a frame. On a Pi this matters: decoding every
 MJPEG frame of a 60 fps stream would burn a whole CPU core for nothing.
 
 The source can also be a video file or an image, which is handy for testing

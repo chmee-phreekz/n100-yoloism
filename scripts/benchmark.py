@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from yoloism.camera import FrameSource, parse_source  # noqa: E402
-from yoloism.pose import PoseDetector  # noqa: E402
+from yoloism.pose import PoseDetector, model_backend  # noqa: E402
 
 
 def cpu_temp() -> str:
@@ -44,8 +44,8 @@ def throttled() -> str:
         return "n/a"
 
 
-def bench(model: str, source: FrameSource, threads: int, seconds: float, conf: float) -> dict:
-    det = PoseDetector(model, threads=threads, conf=conf)
+def bench(model: str, source: FrameSource, threads: int, seconds: float, conf: float, device: str) -> dict:
+    det = PoseDetector(model, threads=threads, conf=conf, device=device)
     # Warm-up: the first runs are slower (memory allocation, caches).
     item = source.read(timeout=5.0)
     if item is None:
@@ -85,14 +85,24 @@ def main() -> None:
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--models", nargs="*", help="model directories (default: all in models/)")
+    p.add_argument("--models", nargs="*", help="model directories (default: all in models/*/)")
+    p.add_argument("--device", action="append",
+                   help="OpenVINO device, repeatable: GPU, CPU, AUTO (default: GPU and CPU)")
     p.add_argument("--threads", type=int, action="append", help="NCNN threads, repeatable (default 4)")
     p.add_argument("--seconds", type=float, default=15.0, help="duration per run")
     p.add_argument("--conf", type=float, default=0.4)
     args = p.parse_args()
 
-    models = args.models or sorted(glob.glob(os.path.join(ROOT, "models", "*")))
-    models = [m for m in models if os.path.exists(os.path.join(m, "model.ncnn.param"))]
+    models = args.models or sorted(glob.glob(os.path.join(ROOT, "models", "*", "*")))
+    models = [m for m in models if any(os.path.exists(os.path.join(m, f)) for f in ("model.ncnn.param", "model.xml"))]
+    try:
+        import openvino
+        ov_devices = openvino.Core().available_devices
+    except ImportError:
+        ov_devices = []
+        models = [m for m in models if model_backend(m) != "openvino"]
+    devices = args.device or [d for d in ("GPU", "CPU") if d in ov_devices]
+    print(f"OpenVINO devices: {ov_devices or 'not installed'}")
     threads = args.threads or [4]
 
     source = FrameSource(parse_source(args.source), args.width, args.height, args.fps)
@@ -100,21 +110,30 @@ def main() -> None:
           f"temp {cpu_temp()}, throttled {throttled()}")
     rows = []
     try:
+        runs = []
         for m in models:
-            for t in threads:
-                r = bench(m, source, t, args.seconds, args.conf)
-                rows.append(r)
-                print(f"  {r['model']:<24} thr={t}  {r['fps']:5.2f} fps  infer {r['infer_mean']:6.1f} ms "
-                      f"(p95 {r['infer_p95']:6.1f})  person in {r['hit_rate'] * 100:5.1f}% of frames, "
-                      f"conf {r['conf_mean']:.2f}  temp {cpu_temp()}", flush=True)
+            for dev in (devices if model_backend(m) == "openvino" else ["CPU"]):
+                for t in (threads if dev.upper().startswith("CPU") else [threads[0]]):
+                    runs.append((m, dev, t))
+        for m, dev, t in runs:
+            try:
+                r = bench(m, source, t, args.seconds, args.conf, dev)
+            except Exception as exc:  # e.g. GPU driver missing
+                print(f"  {os.path.basename(m)} on {dev}: failed: {exc}")
+                continue
+            rows.append(r)
+            print(f"  {r['model']:<44} thr={t}  {r['fps']:5.2f} fps  infer {r['infer_mean']:6.1f} ms "
+                  f"(p95 {r['infer_p95']:6.1f})  person in {r['hit_rate'] * 100:5.1f}% of frames, "
+                  f"conf {r['conf_mean']:.2f}  temp {cpu_temp()}", flush=True)
     finally:
         source.close()
 
-    print("\nmodel                     thr    fps  infer_ms  p95_ms  hit%   conf")
+    print(f"\n{'model':<44}  thr    fps  infer_ms  p95_ms  hit%   conf")
     for r in rows:
-        print(f"{r['model']:<24} {r['threads']:>4} {r['fps']:6.2f} {r['infer_mean']:9.1f} {r['infer_p95']:7.1f} "
+        print(f"{r['model']:<44} {r['threads']:>4} {r['fps']:6.2f} {r['infer_mean']:9.1f} {r['infer_p95']:7.1f} "
               f"{r['hit_rate'] * 100:5.1f} {r['conf_mean']:6.2f}")
-    print(f"\nthrottled: {throttled()}  (0x0 = ok; anything else means undervoltage or heat, results are too low)")
+    if throttled() != "n/a":
+        print(f"\nthrottled: {throttled()}  (0x0 = ok; anything else means undervoltage or heat, results are too low)")
 
 
 if __name__ == "__main__":

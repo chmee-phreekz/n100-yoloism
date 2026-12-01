@@ -1,6 +1,7 @@
 """Detection loop + websocket/HTTP server.
 
-    python -m yoloism --source 0 --model models/yolo11n-pose_320x192
+    python -m yoloism --source 0                       # default model for this machine
+    python -m yoloism --source 0 --model models/openvino/yolo11n-pose_960x544 --device GPU
 
 Endpoints (default port 8765):
     ws://<pi>:8765/ws     detection stream (JSON, see README)
@@ -23,7 +24,7 @@ from aiohttp import WSMsgType, web
 
 from . import protocol
 from .camera import FrameSource, parse_source
-from .pose import PoseDetector
+from .pose import PoseDetector, default_model
 from .tracker import Tracker
 
 log = logging.getLogger("yoloism")
@@ -59,11 +60,12 @@ class Pipeline(threading.Thread):
         self.publish = publish
         self.stop_event = threading.Event()
         self.source = FrameSource(parse_source(args.source), args.width, args.height, args.fps)
-        self.detector = PoseDetector(args.model, threads=args.threads, conf=args.conf, iou=args.iou)
+        self.detector = PoseDetector(args.model, threads=args.threads, conf=args.conf, iou=args.iou,
+                                     device=args.device)
         self.tracker = Tracker(smooth=not args.no_smooth, min_cutoff=args.min_cutoff, beta=args.beta)
         self.det_rate = Rate()
         self.stats: dict = {}
-        log.info("source %s %dx%d @ %.1f fps, model %s (%dx%d), %d threads",
+        log.info("source %s %dx%d @ %.1f fps, model %s, input %dx%d, %d threads",
                  args.source, self.source.width, self.source.height, self.source.fps,
                  self.detector.name, self.detector.input_w, self.detector.input_h, args.threads)
 
@@ -166,9 +168,12 @@ def parse_args(argv=None):
     p.add_argument("--width", type=int, default=1280, help="requested camera width (default 1280)")
     p.add_argument("--height", type=int, default=720, help="requested camera height (default 720)")
     p.add_argument("--fps", type=int, default=30, help="requested camera fps (default 30)")
-    p.add_argument("--model", default=os.path.join(ROOT, "models", "yolo11n-pose_320x192"),
-                   help="NCNN model directory")
-    p.add_argument("--threads", type=int, default=4, help="NCNN threads (Pi 3B has 4 cores)")
+    p.add_argument("--model", default=None,
+                   help="model directory under models/ncnn or models/openvino "
+                        "(default: OpenVINO 640x384 on Intel, NCNN 320x192 on the Pi)")
+    p.add_argument("--device", default="GPU",
+                   help="OpenVINO device: GPU (iGPU), CPU or AUTO (default GPU; ignored for NCNN)")
+    p.add_argument("--threads", type=int, default=4, help="CPU threads for inference (N100 and Pi have 4 cores)")
     p.add_argument("--conf", type=float, default=0.4, help="minimum detection confidence")
     p.add_argument("--iou", type=float, default=0.5, help="NMS IoU threshold")
     p.add_argument("--no-smooth", action="store_true", help="send raw positions, no One-Euro filter")
@@ -177,7 +182,9 @@ def parse_args(argv=None):
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--web", default=os.path.join(ROOT, "web"), help="directory served over HTTP")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    args.model = args.model or default_model(ROOT)
+    return args
 
 
 def main(argv=None) -> None:

@@ -1,32 +1,40 @@
-# rpi-yoloism
+# n100-yoloism
 
-Personen- und Posen-Erkennung auf einem Raspberry Pi 3B mit USB-Webcam. Die Ergebnisse gehen per Websocket an andere Rechner (z. B. vMix-PCs).
+Personen- und Posen-Erkennung mit USB-Webcam auf einem **Intel N100 mit Ubuntu**. Die Ergebnisse gehen per Websocket an andere Rechner (z. B. vMix-PCs). Ein Raspberry Pi (3B/3B+, 64-bit) wird weiterhin unterstützt.
 
 **Stand:** Schritt 1 (Erkennung und Websocket) und Schritt 2 (Analyse-Webseite). Danach folgen das Mikrofon-Modell und die Glow-Ausgabe über HDMI.
 
 ## Wie es funktioniert
 
 ```
-USB-Webcam ──MJPEG──▶ Grabber-Thread ──neuestes Bild──▶ YOLO11n-pose (NCNN) ──▶ Tracker + Glättung ──▶ Websocket /ws
+USB-Webcam ──MJPEG──▶ Grabber-Thread ──neuestes Bild──▶ YOLO11n-pose (OpenVINO oder NCNN) ──▶ Tracker + Glättung ──▶ Websocket /ws
 ```
 
 - **Immer das neueste Bild:** Ein Thread holt ständig Bilder von der Kamera, dekodiert aber nur das, was die Erkennung gerade braucht. So entsteht keine Warteschlange mit alten Bildern und keine verschwendete CPU-Zeit.
-- **NCNN statt PyTorch:** NCNN ist für ARM-CPUs optimiert und braucht auf dem 1-GB-Pi nur etwa 150 MB RAM.
-- **16:9-Eingabe:** Die Modelle sind auf 320x192, 416x256 und 640x384 exportiert statt quadratisch. Dadurch wird keine Rechenzeit für schwarze Balken verschwendet.
+- **Zwei Backends:**
+  - **OpenVINO** für Intel. Läuft auf der iGPU (`--device GPU`, Standard) oder der CPU (`--device CPU`). Auf der iGPU bleibt die CPU frei für Kamera-Dekodierung und später den Glow. Farbumwandlung und Normierung laufen im Modell selbst.
+  - **NCNN** für den Raspberry Pi (ARM). Es läuft auch auf x86, ist dort aber langsamer.
+- **16:9-Eingabe:** Die Modelle sind rechteckig exportiert statt quadratisch, so wird keine Rechenzeit für schwarze Balken verschwendet.
+  - OpenVINO: 416x256, 640x384 (Standard) und 960x544.
+  - NCNN: 320x192 (Standard auf dem Pi), 416x256 und 640x384.
 - **Tracker:** Jede Person behält ihre `id` über mehrere Bilder. Ein One-Euro-Filter glättet das Zittern der Boxen und Gelenkpunkte, ohne bei schnellen Bewegungen nachzuhängen. Die Erkennung selbst bleibt davon unberührt, und mit `--no-smooth` werden die Rohwerte gesendet.
 
-## Installation auf dem Pi
-
-Image: **Raspberry Pi OS Lite (64-bit)**. Im Raspberry Pi Imager SSH, Benutzer und WLAN gleich mit einrichten.
+## Installation auf dem N100 (Ubuntu)
 
 ```bash
 sudo apt-get install -y git
-git clone https://github.com/chmee-phreekz/rpi-yoloism.git
-cd rpi-yoloism
-bash scripts/install_pi.sh
+git clone https://github.com/chmee-phreekz/n100-yoloism.git
+cd n100-yoloism
+bash scripts/install_ubuntu.sh
 ```
 
-Danach einmal ab- und wieder anmelden, damit die Gruppe `video` greift.
+Danach einmal ab- und wieder anmelden, damit die Gruppen `video` (Webcam) und `render` (iGPU) greifen. Am Ende zeigt das Skript die OpenVINO-Geräte an. Dort sollte `GPU` auftauchen. Fehlt es, fehlt der Intel-Compute-Treiber: `clinfo` zeigt dann keine Intel-Plattform.
+
+Der erste Start auf der iGPU dauert einige Sekunden, weil die Kernels kompiliert werden. Danach liegen sie in `~/.cache/yoloism-ov`, und spätere Starts sind schnell.
+
+## Installation auf dem Raspberry Pi
+
+Image: **Raspberry Pi OS Lite (64-bit)**. Dann wie oben klonen und `bash scripts/install_pi.sh` ausführen. Auf dem Pi wird automatisch NCNN mit 320x192 verwendet.
 
 ## Benchmark: Welche Modellgröße?
 
@@ -36,14 +44,18 @@ Stell dich vor die Kamera und starte:
 .venv/bin/python scripts/benchmark.py --source 0 --seconds 15
 ```
 
-Ausgegeben werden pro Modell die Erkennungen pro Sekunde, die Rechenzeit sowie der Anteil der Bilder, in denen eine Person gefunden wurde, mit mittlerer Konfidenz. Kleinere Modelle sind schneller. Wenn Trefferquote oder Konfidenz deutlich sinken, ist die Größe zu klein für eure Bühne (z. B. Personen weit hinten). Mit `--threads 4 --threads 3` lassen sich auch Thread-Zahlen vergleichen.
+Der Benchmark testet alle Modelle, bei OpenVINO jeweils auf iGPU und CPU (`--device GPU` oder `--device CPU` schränkt das ein). Ausgegeben werden pro Modell die Erkennungen pro Sekunde, die Rechenzeit sowie der Anteil der Bilder, in denen eine Person gefunden wurde, mit mittlerer Konfidenz. Kleinere Modelle sind schneller. Wenn Trefferquote oder Konfidenz deutlich sinken, ist die Größe zu klein für eure Bühne (z. B. Personen weit hinten). Mit `--threads 4 --threads 3` lassen sich auch Thread-Zahlen vergleichen.
 
-Wichtig: Die letzte Zeile zeigt `throttled`. Alles außer `0x0` heißt Unterspannung oder Überhitzung, die Werte sind dann zu schlecht. Der Pi 3B braucht ein 2,5-A-Netzteil und am besten einen Kühlkörper.
+Hinweis: Die Kamera liefert meist 30 fps, mehr Erkennungen pro Sekunde sind dann nicht möglich. Für 60 fps `--fps 60` setzen, sofern die Webcam das in der gewählten Auflösung kann (`v4l2-ctl --list-formats-ext`).
+
+Auf dem Pi zeigt die letzte Zeile zusätzlich `throttled`. Alles außer `0x0` heißt Unterspannung oder Überhitzung, die Werte sind dann zu schlecht.
 
 ## Starten
 
 ```bash
-.venv/bin/python -m yoloism --source 0 --model models/yolo11n-pose_320x192
+.venv/bin/python -m yoloism --source 0
+# oder gezielt:
+.venv/bin/python -m yoloism --source 0 --model models/openvino/yolo11n-pose_960x544 --device GPU --fps 60
 ```
 
 | Adresse | Inhalt |
@@ -52,7 +64,7 @@ Wichtig: Die letzte Zeile zeigt `throttled`. Alles außer `0x0` heißt Unterspan
 | `http://<pi>:8765/stats` | aktuelle Werte (fps, Latenz) |
 | `http://<pi>:8765/` | Analyse-Webseite |
 
-Wichtige Optionen: `--width/--height/--fps` für das Kameraformat (Standard 1280x720 bei 30 fps; FullHD bringt der Erkennung nichts und kostet Dekodierzeit), `--conf` für die Mindest-Konfidenz, `--threads` und `--port`. Alle Optionen zeigt `--help`.
+Wichtige Optionen: `--device` (GPU, CPU, AUTO), `--width/--height/--fps` für das Kameraformat (Standard 1280x720 bei 30 fps; FullHD bringt der Erkennung nichts und kostet Dekodierzeit), `--conf` für die Mindest-Konfidenz, `--threads` und `--port`. Alle Optionen zeigt `--help`.
 
 Zum Testen ohne Kamera geht auch eine Videodatei oder ein Bild: `--source test.mp4`.
 
@@ -74,7 +86,7 @@ Alle Koordinaten sind auf **0..1** normiert (bezogen auf das Kamerabild), damit 
 Nach dem Verbinden kommt einmal `hello`:
 
 ```json
-{"type": "hello", "version": 1, "model": "yolo11n-pose_320x192",
+{"type": "hello", "version": 1, "model": "yolo11n-pose_640x384 (openvino/GPU)",
  "source": {"w": 1280, "h": 720},
  "keypoints": ["nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder",
                "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip",
@@ -109,7 +121,8 @@ Ist kein Mensch im Bild, kommt trotzdem ein `frame` mit leerem `objects`, damit 
 
 ```bash
 pip install ultralytics
-python scripts/export_models.py --weights best.pt --name mic --sizes 320x192 416x256
+python scripts/export_models.py --weights best.pt --name mic --format openvino --sizes 640x384
+python scripts/export_models.py --weights best.pt --name mic --format ncnn --sizes 320x192
 ```
 
 ## Lizenz-Hinweis

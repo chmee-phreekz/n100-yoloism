@@ -1,4 +1,5 @@
-# Desktop / PC setup (testing without a Pi)
+# Ubuntu / x86 (e.g. Intel N100). The Pi uses requirements-pi.txt.
+openvino>=2024.4
 ncnn>=1.0.20240410
 opencv-python-headless>=4.8
 numpy>=1.24
