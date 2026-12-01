@@ -142,13 +142,27 @@ Dieser Abschnitt beschreibt den kompletten Weg von eigenen Videos zu einem Model
 | Schritt | NVIDIA-GPU | Intel-CPU (z. B. N100) | Raspberry Pi |
 |---|---|---|---|
 | Daten sammeln und labeln | ja | ja | nein (zu wenig RAM für Label-Tools) |
-| **Training** | **empfohlen**, Minuten bis ca. 1 Stunde | möglich, aber Stunden bis über Nacht | **nicht sinnvoll**, siehe unten |
+| **Training** | **empfohlen**, ca. 10–20 Minuten | möglich, ca. 5–17 Stunden | **nicht sinnvoll**, über eine Woche |
 | Export nach OpenVINO/NCNN | ja | ja | nein |
 | Erkennung im Betrieb | – | ja (OpenVINO) | ja (NCNN) |
 
 Trainiert wird also am besten auf einem Rechner mit NVIDIA-Karte (z. B. einer der vMix-PCs mit RTX 5070 Ti). Danach wird das Modell für die Zielplattform exportiert und nur die exportierten Dateien kommen auf den N100 oder Pi.
 
-Die Zeitangaben in diesem Abschnitt sind grobe Schätzungen für etwa 2.000 Bilder und 100 Epochen. Die echte Dauer hängt stark von Datenmenge und Bildgröße ab.
+### Vergleich der Trainingsdauer
+
+Beispiel: Feintuning von `yolo11n.pt` mit **2.000 Bildern**, **100 Epochen**, `imgsz=640` (bei der CPU zusätzlich 416).
+
+| Plattform | pro Epoche | 100 Epochen | relativ zur RTX 5070 Ti |
+|---|---|---|---|
+| NVIDIA RTX 5070 Ti | ca. 5–10 s | **ca. 10–20 min** | 1× |
+| Intel N100, imgsz=640 | ca. 7–10 min | **ca. 12–17 h** | ca. 50–80× langsamer |
+| Intel N100, imgsz=416 | ca. 3–4 min | **ca. 5–7 h** | ca. 20–30× langsamer |
+| Raspberry Pi 3B+, imgsz=640 | ca. 2–3 h | **ca. 8–12 Tage** | ca. 700–1.000× langsamer |
+| Raspberry Pi 2, imgsz=640 | ca. 4–6 h | **ca. 2–3 Wochen** | ca. 1.500× langsamer |
+
+Ein Wert ist gemessen, der Rest ist davon abgeleitet und damit eine **Schätzung**. Gemessen wurde auf einer Cloud-CPU mit 4 Kernen (Xeon, 2,1 GHz): 0,20 s pro Bild bei 640 und 0,085 s pro Bild bei 416. Der N100 mit seinen 4 Kernen liegt erfahrungsgemäß in derselben Größenordnung, eher etwas langsamer. Die Werte für GPU und Pi sind aus typischen Leistungsverhältnissen hochgerechnet. Beim Pi kommt noch hinzu, dass 1 GB RAM zu Auslagerung auf die SD-Karte führt. Real ist es dort eher schlechter als in der Tabelle.
+
+Die Dauer wächst ungefähr linear mit der Bildanzahl und quadratisch mit `imgsz`. Mit `patience` endet das Training oft schon nach 40 bis 70 Epochen. Der Export dauert auf allen PCs unter einer Minute pro Größe.
 
 ### 1. Daten sammeln
 
@@ -280,13 +294,13 @@ yolo detect train model=yolo11n.pt data=datasets/mic/data.yaml \
 - `imgsz=640` ist die Trainingsgröße. Exportiert werden kann später trotzdem rechteckig (640x384 usw.).
 - Für bessere Genauigkeit auf Kosten der Geschwindigkeit geht auch `model=yolo11s.pt`. Auf dem N100 ist das etwa dreimal langsamer.
 
-Dauer auf einer RTX 5070 Ti: geschätzt 15 bis 45 Minuten.
+Dauer auf einer RTX 5070 Ti: geschätzt 10 bis 20 Minuten (siehe Vergleichstabelle oben).
 
 **vMix-Rechner unter Windows.** Ultralytics läuft auch direkt unter Windows. Die Befehle sind dieselben, nur ohne `sudo`/`apt`, und der Treiber kommt von NVIDIA. Alternativ geht WSL2 mit Ubuntu, dann gilt diese Anleitung unverändert.
 
 ### 4b. Training auf einer Intel-CPU (z. B. N100)
 
-Das funktioniert, ist aber langsam. Der N100 hat 4 sparsame Kerne. Rechne grob mit 5 bis 15 Minuten pro Epoche bei 2.000 Bildern, also mit einer Nacht für ein brauchbares Modell. Die Intel-iGPU hilft beim Training nicht: OpenVINO kann nur Modelle ausführen, nicht trainieren.
+Das funktioniert, ist aber langsam. Der N100 hat 4 sparsame Kerne. Rechne mit 3 bis 10 Minuten pro Epoche bei 2.000 Bildern, je nach `imgsz`, also mit einer Nacht für ein brauchbares Modell (siehe Vergleichstabelle oben). Die Intel-iGPU hilft beim Training nicht: OpenVINO kann nur Modelle ausführen, nicht trainieren.
 
 ```bash
 python3 -m venv ~/yolo-train
@@ -311,7 +325,7 @@ Kostenlose Alternative ohne eigene NVIDIA-Karte: Google Colab mit GPU-Laufzeit. 
 
 Ehrlich gesagt lohnt es sich nicht, und zwar aus mehreren Gründen:
 - 1 GB RAM reicht kaum für PyTorch plus Datenlader. Der Pi swappt auf die SD-Karte, was extrem langsam ist und die Karte verschleißt.
-- Eine Epoche mit 2.000 Bildern würde mehrere Stunden dauern, ein ganzes Training Tage bis Wochen.
+- Eine Epoche mit 2.000 Bildern dauert geschätzt 2 bis 3 Stunden, ein ganzes Training über eine Woche (siehe Vergleichstabelle oben).
 - Der Export nach NCNN braucht ebenfalls PyTorch und funktioniert auf dem Pi nur mühsam.
 
 Wer es trotzdem als Machbarkeitstest ausprobieren will (64-bit-OS vorausgesetzt), nimmt winzige Werte:
